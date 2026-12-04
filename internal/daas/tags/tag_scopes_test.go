@@ -66,7 +66,7 @@ func TestFilterServiceAssignedScopes(t *testing.T) {
 				configuredScopeIds[strings.ToLower(scopeId)] = true
 			}
 
-			kept := filterServiceAssignedScopes(testCase.remote, configuredScopeIds)
+			kept := util.FilterServiceAssignedScopes(testCase.remote, configuredScopeIds)
 
 			assert.Equal(t, testCase.expectedKept, kept)
 		})

@@ -248,14 +248,14 @@ func (p *citrixProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 						Description: "Active Directory Admin Username to connect to storefront server " + "<br />" +
 							"Use this to specify AD admin username " + "<br />" +
 							"Can be set via Environment Variable **SF_AD_ADMIN_USERNAME**." + "<br />" +
-							"This parameter is **required** to be specified in the provider configuration or via environment variable.",
+							"Must be specified together with `ad_admin_password`. When both are omitted, the current Windows credentials are used to connect to the storefront server.",
 						Optional: true,
 					},
 					"ad_admin_password": schema.StringAttribute{
 						Description: "Active Directory Admin Password to connect to storefront server " + "<br />" +
 							"Use this to specify AD admin password" + "<br />" +
 							"Can be set via Environment Variable **SF_AD_ADMIN_PASSWORD**." + "<br />" +
-							"This parameter is **required** to be specified in the provider configuration or via environment variable.",
+							"Must be specified together with `ad_admin_username`. When both are omitted, the current Windows credentials are used to connect to the storefront server.",
 						Optional:  true,
 						Sensitive: true,
 					},
@@ -418,8 +418,13 @@ func (p *citrixProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	storefront_ad_admin_password := os.Getenv("SF_AD_ADMIN_PASSWORD")
 	storefront_disable_ssl_verification := strings.EqualFold(os.Getenv("SF_DISABLE_SSL_VERIFICATION"), "true")
 
-	if storefrontConfig := config.StoreFrontRemoteHost; storefrontConfig != nil || (storefront_computer_name != "" && storefront_ad_admin_username != "" && storefront_ad_admin_password != "") {
+	if storefrontConfig := config.StoreFrontRemoteHost; storefrontConfig != nil || storefront_computer_name != "" {
 		if storefrontConfig != nil {
+			validateStorefrontCredentialsKnown(resp, storefrontConfig)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+
 			if !storefrontConfig.ComputerName.IsNull() {
 				storefront_computer_name = storefrontConfig.ComputerName.ValueString()
 			}
@@ -574,6 +579,26 @@ func validateWemOnPremClient(resp *provider.ConfigureResponse, wem_hostname, wem
 	}
 }
 
+// An unknown credential reads as an empty string, which would otherwise be treated as omitted and fall back to the current Windows identity.
+func validateStorefrontCredentialsKnown(resp *provider.ConfigureResponse, storefrontConfig *storefrontConfig) {
+	if storefrontConfig.ADadminUserName.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("storefront_remote_host").AtName("ad_admin_username"),
+			"Unknown StoreFront AD Admin Username",
+			"The provider cannot create the Citrix StoreFront client as the StoreFront AD Admin Username is not known until apply. "+
+				"Set the value to a known value, or use the SF_AD_ADMIN_USERNAME environment variable.",
+		)
+	}
+	if storefrontConfig.AdAdminPassword.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("storefront_remote_host").AtName("ad_admin_password"),
+			"Unknown StoreFront AD Admin Password",
+			"The provider cannot create the Citrix StoreFront client as the StoreFront AD Admin Password is not known until apply. "+
+				"Set the value to a known value, or use the SF_AD_ADMIN_PASSWORD environment variable.",
+		)
+	}
+}
+
 func validateAndInitializeStorefrontClient(ctx context.Context, resp *provider.ConfigureResponse, client *citrixclient.CitrixDaasClient, storefront_computer_name, storefront_ad_admin_username, storefront_ad_admin_password string, storefront_disable_ssl_verification bool) {
 	if storefront_computer_name == "" {
 		resp.Diagnostics.AddAttributeError(
@@ -584,21 +609,23 @@ func validateAndInitializeStorefrontClient(ctx context.Context, resp *provider.C
 		)
 		return
 	}
-	if storefront_ad_admin_username == "" {
+	if storefront_ad_admin_username == "" && storefront_ad_admin_password != "" {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("storefront_remote_host").AtName("ad_admin_username"),
 			"Unknown StoreFront AD Admin Username",
-			"The provider cannot create the Citrix StoreFront client as there is an unknown configuration value for the StoreFront AD Admin Username. "+
-				"Either set the value in the provider configuration, or use the SF_AD_ADMIN_USERNAME environment variable.",
+			"The provider cannot create the Citrix StoreFront client as the StoreFront AD Admin Password is set without a StoreFront AD Admin Username. "+
+				"Either set the value in the provider configuration, or use the SF_AD_ADMIN_USERNAME environment variable. "+
+				"To use the current Windows credentials, leave both the username and password unset.",
 		)
 		return
 	}
-	if storefront_ad_admin_password == "" {
+	if storefront_ad_admin_username != "" && storefront_ad_admin_password == "" {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("storefront_remote_host").AtName("ad_admin_password"),
 			"Unknown StoreFront AD Admin Password",
-			"The provider cannot create the Citrix StoreFront client as there is an unknown configuration value for the StoreFront AD Admin Password. "+
-				"Either set the value in the provider configuration, or use the SF_AD_ADMIN_PASSWORD environment variable.",
+			"The provider cannot create the Citrix StoreFront client as the StoreFront AD Admin Username is set without a StoreFront AD Admin Password. "+
+				"Either set the value in the provider configuration, or use the SF_AD_ADMIN_PASSWORD environment variable. "+
+				"To use the current Windows credentials, leave both the username and password unset.",
 		)
 		return
 	}

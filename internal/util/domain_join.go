@@ -3,7 +3,9 @@
 package util
 
 import (
+	"context"
 	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -94,8 +96,9 @@ func (MachineDomainIdentityModel) GetAttributes() map[string]schema.Attribute {
 
 func (MachineDomainIdentityModel) GetCmaSchema() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		Description: "The domain identity for creating machines in the domain-joined Flex Azure catalog. Only required when the machines in catalog are domain-joined",
-		Optional:    true,
+		Description: "The domain identity for creating machines in the domain-joined Flex Azure catalog. Only required when the machines in catalog are domain-joined. " +
+			"The service account and password stored in the Terraform state are also used to delete the catalog, so apply any changes before destroying or replacing the catalog.",
+		Optional: true,
 		Attributes: map[string]schema.Attribute{
 			"domain": schema.StringAttribute{
 				Description: "The AD domain where machine accounts will be created. Specify this in FQDN format; for example, MyDomain.com.",
@@ -104,7 +107,13 @@ func (MachineDomainIdentityModel) GetCmaSchema() schema.SingleNestedAttribute {
 					stringvalidator.RegexMatches(regexp.MustCompile(DomainFqdnRegex), "must be in FQDN format"),
 				},
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = DomainRequiresReplace(req.StateValue, req.PlanValue)
+						},
+						"Changing the domain replaces the catalog, unless only the letter case changes.",
+						"Changing the domain replaces the catalog, unless only the letter case changes.",
+					),
 				},
 			},
 			"domain_ou": schema.StringAttribute{
@@ -157,4 +166,10 @@ func (MachineDomainIdentityModel) GetCmaSchema() schema.SingleNestedAttribute {
 
 func (MachineDomainIdentityModel) GetCmaAttributes() map[string]schema.Attribute {
 	return MachineDomainIdentityModel{}.GetCmaSchema().Attributes
+}
+
+// DomainRequiresReplace reports whether a domain change replaces the catalog. AD domain names aren't case-sensitive, so
+// a case-only difference, such as between an imported value and the configuration, is an in-place update.
+func DomainRequiresReplace(stateValue, planValue types.String) bool {
+	return !strings.EqualFold(stateValue.ValueString(), planValue.ValueString())
 }

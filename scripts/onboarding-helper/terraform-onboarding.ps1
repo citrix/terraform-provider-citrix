@@ -45,7 +45,7 @@ Currently this script is still in TechPreview
     Optional list of resource types to onboard. When specified, only those resources will be onboarded, the rest skipped.
     This helps make the onboarding process more manageable by limiting the scope.
     By default if (-NoDependencyRelationship is not specified), will resolve all dependency relationships between resources as long as the dependent resource is included.
-    Available resource types include: citrix_admin_folder, citrix_admin_role, citrix_admin_scope, citrix_admin_user, citrix_application, citrix_application_group, citrix_application_icon, citrix_aws_hypervisor, citrix_azure_hypervisor, citrix_cloud_admin_user, citrix_cloud_google_identity_provider, citrix_cloud_okta_identity_provider, citrix_cloud_resource_location, citrix_cloud_saml_identity_provider, citrix_delivery_group, citrix_gcp_hypervisor, citrix_image_definition, citrix_machine_catalog, citrix_nutanix_hypervisor, citrix_openshift_hypervisor, citrix_policy_set_v2, citrix_quickdeploy_catalog, citrix_resource_access_policy, citrix_scvmm_hypervisor, citrix_service_account, citrix_storefront_server, citrix_tag, citrix_vsphere_hypervisor, citrix_xenserver_hypervisor, citrix_zone
+    Available resource types include: citrix_admin_folder, citrix_admin_role, citrix_admin_scope, citrix_admin_user, citrix_application, citrix_application_group, citrix_application_icon, citrix_autoscale_plugin_template, citrix_aws_hypervisor, citrix_azure_hypervisor, citrix_cloud_admin_user, citrix_cloud_google_identity_provider, citrix_cloud_okta_identity_provider, citrix_cloud_resource_location, citrix_cloud_saml_identity_provider, citrix_delivery_group, citrix_gcp_hypervisor, citrix_image_definition, citrix_machine_catalog, citrix_nutanix_hypervisor, citrix_openshift_hypervisor, citrix_policy_set_v2, citrix_quickdeploy_catalog, citrix_resource_access_policy, citrix_scvmm_hypervisor, citrix_service_account, citrix_storefront_server, citrix_tag, citrix_vsphere_hypervisor, citrix_xenserver_hypervisor, citrix_zone
     citrix_<hypervisorType>_resource_pools are included with the citrix_<hypervisorType>_hypervisor resource.
     citrix_image_version is included with the citrix_image_definition resource.
     citrix_policy, citrix_policy_priority, citrix_policy_setting, and policy filter resources (citrix_access_control_policy_filter, citrix_branch_repeater_policy_filter, citrix_client_ip_policy_filter, citrix_client_name_policy_filter, citrix_client_platform_policy_filter, citrix_delivery_group_policy_filter, citrix_delivery_group_type_policy_filter, citrix_ou_policy_filter, citrix_tag_policy_filter, citrix_user_policy_filter) are included with the citrix_policy_set_v2 resource.
@@ -99,7 +99,7 @@ Param (
     [string] $Environment = "Production",
 
     [Parameter(Mandatory = $false)]
-    [ValidateSet("citrix_admin_folder", "citrix_admin_role", "citrix_admin_scope", "citrix_admin_user", "citrix_application", "citrix_application_group", "citrix_application_icon", "citrix_aws_hypervisor", "citrix_azure_hypervisor", "citrix_cloud_admin_user", "citrix_cloud_google_identity_provider", "citrix_cloud_okta_identity_provider", "citrix_cloud_resource_location", "citrix_cloud_saml_identity_provider", "citrix_delivery_group", "citrix_gcp_hypervisor", "citrix_image_definition", "citrix_machine_catalog", "citrix_nutanix_hypervisor", "citrix_openshift_hypervisor", "citrix_policy_set_v2", "citrix_quickdeploy_catalog", "citrix_resource_access_policy", "citrix_scvmm_hypervisor", "citrix_service_account", "citrix_storefront_server", "citrix_tag", "citrix_vsphere_hypervisor", "citrix_xenserver_hypervisor", "citrix_zone")]
+    [ValidateSet("citrix_admin_folder", "citrix_admin_role", "citrix_admin_scope", "citrix_admin_user", "citrix_application", "citrix_application_group", "citrix_application_icon", "citrix_autoscale_plugin_template", "citrix_aws_hypervisor", "citrix_azure_hypervisor", "citrix_cloud_admin_user", "citrix_cloud_google_identity_provider", "citrix_cloud_okta_identity_provider", "citrix_cloud_resource_location", "citrix_cloud_saml_identity_provider", "citrix_delivery_group", "citrix_gcp_hypervisor", "citrix_image_definition", "citrix_machine_catalog", "citrix_nutanix_hypervisor", "citrix_openshift_hypervisor", "citrix_policy_set_v2", "citrix_quickdeploy_catalog", "citrix_resource_access_policy", "citrix_scvmm_hypervisor", "citrix_service_account", "citrix_storefront_server", "citrix_tag", "citrix_vsphere_hypervisor", "citrix_xenserver_hypervisor", "citrix_zone")]
     [string[]] $ResourceTypes,
 
     [Parameter(Mandatory = $false)]
@@ -144,6 +144,42 @@ function Get-RequestBaseUrl {
     }
 
     $script:urlBase = $url
+}
+
+# The provider manages autoscale plugin templates only on DDC 7.44 or newer, so on older DDCs they are not onboarded:
+# an imported template would make terraform plan fail for the whole generated project.
+function Test-OnPremisesAutoscaleTemplateSupport {
+    param(
+        [parameter(Mandatory = $true)][bool] $explicitlyRequested
+    )
+
+    $skipReason = $null
+    try {
+        $site = Start-GetRequest -url "https://$($script:hostname)/citrix/orchestration/api/CitrixOnPremises/Sites/$($script:siteId)"
+
+        # Compare major.minor only, as the provider's CheckProductVersion does
+        $productVersion = $null
+        $majorMinor = ("$($site.ProductVersion)".Split(".") | Select-Object -First 2) -join "."
+        if (-not [version]::TryParse($majorMinor, [ref]$productVersion) -or $productVersion -lt [version]"7.44") {
+            $skipReason = "it requires DDC version 7.44 or newer, and this DDC is version '$($site.ProductVersion)'"
+        }
+    }
+    catch {
+        $skipReason = "the DDC version could not be read. Error: $($_.Exception.Message)"
+    }
+
+    if (-not $skipReason) {
+        return $true
+    }
+
+    # Warn only when templates were asked for by name, so a default run on an older DDC looks the same as before
+    if ($explicitlyRequested) {
+        Write-Warning "Skipping citrix_autoscale_plugin_template: $skipReason."
+    }
+    else {
+        Write-Verbose "Skipping citrix_autoscale_plugin_template: $skipReason."
+    }
+    return $false
 }
 
 # Builds the base URL for the Citrix DaaS service. Honors an explicit -Hostname override, otherwise derives from environment.
@@ -691,6 +727,18 @@ function Get-ResourceList {
             }
             continue
         }
+
+        # Autoscale plugin templates have no Id; the provider imports them as "templateType,templateName"
+        if ($resourceProviderName -eq "autoscale_plugin_template") {
+            if ($item.Name -and $item.Name.Contains(",")) {
+                # The provider splits the import id on commas, so a name containing one cannot be imported
+                $script:unsupportedAutoscaleTemplates.Add($item.Name)
+            }
+            elseif ($item.Name) {
+                $resourceList += "Holiday,$($item.Name)"
+            }
+            continue
+        }
  
         # Create a path map for ApplicationFolder paths
         if ($requestPath -eq "AdminFolders") {
@@ -733,8 +781,9 @@ function Read-ExistingState {
     # (the provider uses ImportStatePassthroughID to a non-id path). Those attributes hold the value the script imports with,
     # so re-runs must match on them instead of "id" to recognize resources already in state.
     $identityAttributeByType = @{
-        "citrix_cloud_admin_user" = "admin_id"
-        "citrix_policy_priority"  = "policy_set_id"
+        "citrix_cloud_admin_user"          = "admin_id"
+        "citrix_policy_priority"           = "policy_set_id"
+        "citrix_autoscale_plugin_template" = "name"
     }
 
     $showJson = terraform show -json 2>&1
@@ -966,6 +1015,10 @@ function Get-ExistingCVADResources([string[]]$filter = $null) {
             "resourceApi"          = "DeliveryGroups/ResourceAccessPolicies"
             "resourceProviderName" = "resource_access_policy"
         }
+        "autoscale_plugin_template" = @{
+            "resourceApi"          = "DeliveryGroups/AutoscalePlugin/Holiday/Templates"
+            "resourceProviderName" = "autoscale_plugin_template"
+        }
     }
 
     # Add Quick Deploy and Citrix Cloud resources for cloud customers (Quick Deploy is cloud-only)
@@ -1009,6 +1062,13 @@ function Get-ExistingCVADResources([string[]]$filter = $null) {
             "resourceApi"          = "Admin/Administrators"
             "resourceProviderName" = "admin_user"
         })
+    }
+
+    $hasFilter = $filter -and $filter.Count -gt 0
+    $templatesExplicitlyRequested = $hasFilter -and $filter.Contains("autoscale_plugin_template")
+    $templatesRequested = $templatesExplicitlyRequested -or -not $hasFilter
+    if ($script:onPremise -and $templatesRequested -and -not (Test-OnPremisesAutoscaleTemplateSupport -explicitlyRequested $templatesExplicitlyRequested)) {
+        $resources.Remove("autoscale_plugin_template")
     }
 
     $script:cvadResourcesMap = @{}
@@ -1412,6 +1472,12 @@ function ReplaceDependencyRelationships {
             continue
         }
 
+        # Template import keys embed the user-chosen template name, which -replace would parse as a regex.
+        # Nothing references a template by its import key, so skip it.
+        if ($resource -eq "autoscale_plugin_template") {
+            continue
+        }
+
         foreach ($id in $script:cvadResourcesMap[$resource].Keys) {
             if($resource -like "*_resource_pool" -or $resource -like "image_version") {
                 $idArray = $id -split ","
@@ -1809,6 +1875,7 @@ $script:skippedImports = [System.Collections.Generic.List[string]]::new()       
 $script:configGenerationFailures = [System.Collections.Generic.List[string]]::new() # imported into state, but no .tf block could be generated
 $script:enumerationFailures = [System.Collections.Generic.List[string]]::new()    # resource types that could not be listed at all
 $script:unsupportedCloudAdmins = [System.Collections.Generic.List[string]]::new() # cloud admin users skipped for policies under services the provider does not support
+$script:unsupportedAutoscaleTemplates = [System.Collections.Generic.List[string]]::new() # autoscale plugin templates skipped because their names contain a comma
 $script:supportedCloudAdminServiceNames = $null                                    # read from the provider schema on first use
 $script:placeholderStateFile = "terraform.placeholder.tfstate"                     # state copy rendered in place of terraform.tfstate, see New-PlaceholderState
 $script:multiLineValues = @{}                                                      # placeholder -> exact multi-line value it replaced
@@ -1941,6 +2008,13 @@ try {
         Write-Host "The following cloud admin user(s) were skipped because they have policies under services this provider version does not support:" -ForegroundColor Yellow
         foreach ($unsupportedCloudAdmin in $script:unsupportedCloudAdmins) {
             Write-Host "    $unsupportedCloudAdmin" -ForegroundColor Yellow
+        }
+    }
+    if ($script:unsupportedAutoscaleTemplates.Count -gt 0) {
+        # Reported but not failed: the provider's "templateType,templateName" import ID cannot represent these names
+        Write-Host "The following autoscale plugin template(s) were skipped because their names contain a comma, which the provider's import ID cannot represent:" -ForegroundColor Yellow
+        foreach ($unsupportedAutoscaleTemplate in $script:unsupportedAutoscaleTemplates) {
+            Write-Host "    $unsupportedAutoscaleTemplate" -ForegroundColor Yellow
         }
     }
 

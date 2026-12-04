@@ -229,7 +229,10 @@ func (SamlIdentityProviderModel) GetSchema() schema.Schema {
 				Description: "The file path of the certificate.",
 				Required:    true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(certFilePathRequiresReplace,
+						"Force replacement when cert_file_path is changed, unless it is being set for the first time after import",
+						"Force replacement when cert_file_path is changed, unless it is being set for the first time after import",
+					),
 				},
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(regexp.MustCompile(util.SamlIdpCertRegex), "only PEM, CRT, and CER files are allowed."),
@@ -325,6 +328,11 @@ func (SamlIdentityProviderModel) GetSchema() schema.Schema {
 			},
 		},
 	}
+}
+
+// The API does not return the certificate file path, so it is empty in state after import.
+func certFilePathRequiresReplace(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+	resp.RequiresReplace = req.StateValue.ValueString() != ""
 }
 
 func (SamlIdentityProviderModel) GetAttributes() map[string]schema.Attribute {

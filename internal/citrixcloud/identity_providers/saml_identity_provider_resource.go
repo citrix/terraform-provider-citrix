@@ -273,6 +273,7 @@ func (r *SamlIdentityProviderResource) Update(ctx context.Context, req resource.
 		return
 	}
 
+	state.CertFilePath = plan.CertFilePath
 	state = state.RefreshPropertyValues(ctx, &resp.Diagnostics, true, idpStatus, samlConfig)
 
 	// Set refreshed state

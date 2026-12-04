@@ -336,6 +336,8 @@
         "TEST_DELIVERY_GROUP_POLICY_FILTER_RESOURCE_DELIVERY_GROUP_ID_UPDATED": "{Updated Delivery Group ID for the Policy Filter Test}",
         "TEST_TAG_POLICY_FILTER_RESOURCE_TAG_ID": "{Tag ID for the Policy Filter Test}",
         "TEST_TAG_POLICY_FILTER_RESOURCE_TAG_ID_UPDATED": "{Updated Tag ID for the Policy Filter Test}",
+        "TEST_USER_POLICY_FILTER_RESOURCE_USER": "{SAM name (DOMAIN\\name) or UPN of a user or group for the User Policy Filter Test}",
+        "TEST_USER_POLICY_FILTER_RESOURCE_USER_SID": "{SID of the user or group in TEST_USER_POLICY_FILTER_RESOURCE_USER}",
         // Policy Set V2 Data Source env variables
         "TEST_POLICY_SET_V2_DATA_SOURCE_ID": "{Policy Set Data Source ID}",
         "TEST_POLICY_SET_V2_DATA_SOURCE_NAME": "{Policy Set Data Source Name}",

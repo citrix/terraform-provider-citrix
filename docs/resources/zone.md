@@ -64,6 +64,9 @@ resource "citrix_zone" "example-cloud-zone" {
 - `resource_location_id` (String) GUID identifier off the resource location the zone belongs to. Only applies to Citrix Cloud customers. 
 
 -> **Note** When using `resource_location_id`, ensure that the resource location is already created, or the value must be a reference to a [`citrix_cloud_resource_location`](https://registry.terraform.io/providers/citrix/citrix/latest/docs/resources/cloud_resource_location)'s `id` property.
+- `scopes` (Set of String) The IDs of the scopes for the zone to be a part of. 
+
+-> **Note** For on-premises customers, scopes are supported from CVAD 2511 onwards.
 
 ### Read-Only
 

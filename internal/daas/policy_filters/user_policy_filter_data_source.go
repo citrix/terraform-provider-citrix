@@ -32,7 +32,7 @@ func (d *userPolicyFilterDataSource) Metadata(_ context.Context, req datasource.
 }
 
 func (d *userPolicyFilterDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
-	resp.Schema = UserFilterModel{}.GetDataSourceSchema()
+	resp.Schema = UserFilterDataSourceModel{}.GetDataSourceSchema()
 }
 
 func (d *userPolicyFilterDataSource) Configure(ctx context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
@@ -52,7 +52,7 @@ func (d *userPolicyFilterDataSource) Read(ctx context.Context, req datasource.Re
 		return
 	}
 
-	var data UserFilterModel
+	var data UserFilterDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return

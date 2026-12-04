@@ -4,10 +4,12 @@ package zone
 
 import (
 	"context"
+	"regexp"
 
 	"github.com/citrix/citrix-daas-rest-go/citrixorchestration"
 	"github.com/citrix/terraform-provider-citrix/internal/util"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -25,6 +27,7 @@ type ZoneResourceModel struct {
 	ResourceLocationId types.String `tfsdk:"resource_location_id"`
 	Description        types.String `tfsdk:"description"`
 	Metadata           types.List   `tfsdk:"metadata"` // []utils.NameValueStringPairModel
+	Scopes             types.Set    `tfsdk:"scopes"`   // Set[string]
 }
 
 func (ZoneResourceModel) GetSchema() schema.Schema {
@@ -66,6 +69,26 @@ func (ZoneResourceModel) GetSchema() schema.Schema {
 				Computed: true,
 			},
 			"metadata": util.GetMetadataListSchema("Zone"),
+			"scopes": schema.SetAttribute{
+				ElementType: types.StringType,
+				Description: "The IDs of the scopes for the zone to be a part of. " +
+					"\n\n-> **Note** For on-premises customers, scopes are supported from CVAD 2511 onwards.",
+				Optional: true,
+				Validators: []validator.Set{
+					setvalidator.ValueStringsAre(
+						validator.String(
+							stringvalidator.RegexMatches(regexp.MustCompile(util.GuidRegex), "must be specified with ID in GUID format"),
+						),
+						validator.String(
+							stringvalidator.NoneOfCaseInsensitive(
+								util.AllScopeId,
+								util.AnyScopeId,
+							),
+						),
+					),
+					setvalidator.SizeAtLeast(1),
+				},
+			},
 		},
 	}
 }
@@ -98,6 +121,8 @@ func (r ZoneResourceModel) RefreshPropertyValues(ctx context.Context, diags *dia
 	} else {
 		r.Metadata = util.TypedArrayToObjectList[util.NameValueStringPairModel](ctx, diags, nil)
 	}
+
+	r.Scopes = util.RefreshConfiguredScopes(ctx, diags, zone.GetScopes(), r.Scopes)
 
 	return r
 }

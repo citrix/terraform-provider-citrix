@@ -86,7 +86,15 @@ func (CitrixManagedCatalogResourceModel) GetSchema() schema.Schema {
 					),
 				},
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							var persona types.String
+							resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("persona"), &persona)...)
+							resp.RequiresReplace = catalogTypeRequiresReplace(req.ConfigValue, persona)
+						},
+						"Changing the catalog type replaces the catalog.",
+						"Changing the catalog type replaces the catalog.",
+					),
 				},
 			},
 			"region": schema.StringAttribute{
@@ -180,7 +188,13 @@ func (CitrixManagedCatalogResourceModel) GetSchema() schema.Schema {
 				Optional: true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = personaRequiresReplace(req.StateValue, req.PlanValue)
+						},
+						"Changing the persona replaces the catalog.",
+						"Changing the persona replaces the catalog.",
+					),
 				},
 			},
 			"enable_accelerated_networking": schema.BoolAttribute{
@@ -528,4 +542,36 @@ func (r CitrixManagedCatalogResourceModel) updatePlanWithOnPremConnectivity(ctx 
 
 	r.OnPremConnectivity = util.TypedObjectToObjectValue(ctx, diagnostics, onPremConnectivity)
 	return r
+}
+
+// withReadBackDomainIdentity fills the domain identity from the catalog when the state has none, as after an import,
+// so a matching configuration doesn't replace the catalog. Only Read calls it: Create and Update write the planned
+// identity, and filling it there would contradict a plan without one. The password can't be read back and stays
+// empty until an apply stores it.
+func (r CitrixManagedCatalogResourceModel) withReadBackDomainIdentity(ctx context.Context, diagnostics *diag.Diagnostics, catalog *citrixquickdeploy.CatalogOverview) CitrixManagedCatalogResourceModel {
+	if r.OnPremConnectivity.IsNull() || !catalog.GetDomainJoined() || catalog.GetDomainName() == "" {
+		return r
+	}
+	onPremConnectivity := util.ObjectValueToTypedObject[OnPremConnectivityModel](ctx, diagnostics, r.OnPremConnectivity)
+	if !onPremConnectivity.DomainIdentity.IsNull() {
+		return r
+	}
+
+	onPremConnectivity.DomainIdentity = util.TypedObjectToObjectValue(ctx, diagnostics, util.MachineDomainIdentityModel{
+		Domain:                 types.StringValue(catalog.GetDomainName()),
+		Ou:                     stringValueOrNull(catalog.GetDomainOU()),
+		ServiceAccountDomain:   types.StringNull(),
+		ServiceAccount:         stringValueOrNull(catalog.GetDomainServiceAccount()),
+		ServiceAccountPassword: types.StringNull(),
+		ServiceAccountId:       types.StringNull(),
+	})
+	r.OnPremConnectivity = util.TypedObjectToObjectValue(ctx, diagnostics, onPremConnectivity)
+	return r
+}
+
+func stringValueOrNull(value string) types.String {
+	if value == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(value)
 }

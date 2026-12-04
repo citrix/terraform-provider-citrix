@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
@@ -98,15 +99,7 @@ func (r *citrixManagedCatalogResource) Create(ctx context.Context, req resource.
 		}
 
 		// Set properties based on the persona
-		catalogType := citrixquickdeploy.ADDCATALOGTYPE_MULTI_SESSION
-		if persona.GetSessionSupport() == citrixquickdeploy.SESSIONSUPPORT_SINGLE_SESSION {
-			catalogType = citrixquickdeploy.ADDCATALOGTYPE_SINGLE_SESSION_RANDOM
-
-			if persona.GetAllocationType() == citrixquickdeploy.CATALOGALLOCATIONTYPE_PERMANENT {
-				catalogType = citrixquickdeploy.ADDCATALOGTYPE_SINGLE_SESSION_STATIC
-			}
-		}
-		addCatalog.SetType(catalogType)
+		addCatalog.SetType(personaCatalogType(persona))
 	}
 
 	if !plan.CatalogType.IsNull() {
@@ -269,6 +262,7 @@ func (r *citrixManagedCatalogResource) Read(ctx context.Context, req resource.Re
 
 	// Map response body to schema and populate computed attribute values
 	state = state.RefreshPropertyValues(ctx, &resp.Diagnostics, catalog, catalogCapacitySettings, region)
+	state = state.withReadBackDomainIdentity(ctx, &resp.Diagnostics, catalog)
 
 	// Set state to fully populated data
 	diags = resp.State.Set(ctx, state)
@@ -454,16 +448,12 @@ func (r *citrixManagedCatalogResource) Delete(ctx context.Context, req resource.
 		return
 	}
 
-	var deleteModel citrixquickdeploy.DeleteCatalogModel
-	deleteModel.SetDeleteResourceLocationIfUnused(true)
-	deleteModel.SetDeleteVm(true)
-
-	// Delete Flex Catalog
-	deleteCatalogRequest := r.client.QuickDeployClient.CatalogCMD.DeleteCustomerCatalog(ctx, r.client.ClientConfig.CustomerId, r.client.ClientConfig.SiteId, state.Id.ValueString())
-	deleteCatalogRequest = deleteCatalogRequest.DeleteCatalogModel(deleteModel)
-	httpResp, err := citrixdaasclient.AddRequestData(deleteCatalogRequest, r.client).Execute()
-
+	getCatalogRequest := r.client.QuickDeployClient.CatalogCMD.GetCustomerCatalog(ctx, r.client.ClientConfig.CustomerId, r.client.ClientConfig.SiteId, state.Id.ValueString())
+	catalog, httpResp, err := citrixdaasclient.ExecuteWithRetry[*citrixquickdeploy.CatalogOverview](getCatalogRequest, r.client)
 	if err != nil {
+		if util.IsNotFound(httpResp) {
+			return
+		}
 		resp.Diagnostics.AddError(
 			"Error removing Flex Catalog: "+state.Name.ValueString(),
 			"TransactionId: "+citrixdaasclient.GetTransactionIdFromHttpResponse(httpResp)+
@@ -472,13 +462,43 @@ func (r *citrixManagedCatalogResource) Delete(ctx context.Context, req resource.
 		return
 	}
 
+	deleteModel, hasCredentials := getDeleteCatalogModel(ctx, &resp.Diagnostics, state)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if catalog.GetState() != citrixquickdeploy.CATALOGOVERALLSTATE_DELETING {
+		// Delete Flex Catalog
+		deleteCatalogRequest := r.client.QuickDeployClient.CatalogCMD.DeleteCustomerCatalog(ctx, r.client.ClientConfig.CustomerId, r.client.ClientConfig.SiteId, state.Id.ValueString())
+		deleteCatalogRequest = deleteCatalogRequest.DeleteCatalogModel(deleteModel)
+		httpResp, err := citrixdaasclient.AddRequestData(deleteCatalogRequest, r.client).Execute()
+		if err != nil {
+			// A deletion started by someone else since the read above is waited for, like one already running.
+			statusState, statusRead := getCatalogStatusState(ctx, r.client, state.Id.ValueString())
+			if !statusRead || statusState != citrixquickdeploy.CATALOGOVERALLSTATE_DELETING {
+				resp.Diagnostics.AddError(
+					"Error removing Flex Catalog: "+state.Name.ValueString(),
+					"TransactionId: "+citrixdaasclient.GetTransactionIdFromHttpResponse(httpResp)+
+						"\nError message: "+util.ReadCatalogServiceClientError(err),
+				)
+				return
+			}
+		}
+	}
+
 	// Wait for the catalog to be deleted
 	httpResp, err = waitForCatalogDeleteCompletion(ctx, r.client, &resp.Diagnostics, state.Id.ValueString())
 	if err != nil && httpResp != nil {
+		errorDetail := "TransactionId: " + citrixdaasclient.GetTransactionIdFromHttpResponse(httpResp) +
+			"\nError message: " + util.ReadCatalogServiceClientError(err)
+		if catalog.GetDomainJoined() && !hasCredentials {
+			errorDetail += "\nThe catalog is domain-joined, but the Terraform state has no domain service account credentials for it, for example because it was imported. " +
+				"Add on_prem_connectivity.domain_identity with the service account and password to the configuration and apply it on its own, without any change that replaces the catalog, then delete the catalog again. " +
+				"If on_prem_connectivity is listed in lifecycle.ignore_changes, remove it first."
+		}
 		resp.Diagnostics.AddError(
 			"Error removing Flex Catalog: "+state.Name.ValueString(),
-			"TransactionId: "+citrixdaasclient.GetTransactionIdFromHttpResponse(httpResp)+
-				"\nError message: "+util.ReadCatalogServiceClientError(err),
+			errorDetail,
 		)
 	} else if err != nil {
 		resp.Diagnostics.AddError(
@@ -734,6 +754,30 @@ func (r *citrixManagedCatalogResource) ModifyPlan(ctx context.Context, req resou
 					"The specified catalog type is not valid as an add-on for the specified persona.",
 				)
 			}
+
+			// The client exposes no persona after an import, so accept a configured one in place only if it matches.
+			if !req.State.Raw.IsNull() {
+				var state CitrixManagedCatalogResourceModel
+				resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+				if state.Persona.ValueString() == "" {
+					if mismatches := personaMismatches(persona, state); len(mismatches) > 0 {
+						resp.Diagnostics.AddAttributeWarning(
+							path.Root("persona"),
+							"Persona doesn't match the catalog",
+							fmt.Sprintf("Persona %s doesn't match catalog %s (%s), so the catalog will be replaced.",
+								plan.Persona.ValueString(), state.Name.ValueString(), strings.Join(mismatches, "; ")),
+						)
+						resp.RequiresReplace = append(resp.RequiresReplace, path.Root("persona"))
+					}
+				}
+				if plan.CatalogType.ValueString() == "" && state.CatalogType.ValueString() != "" &&
+					string(personaCatalogType(persona)) != state.CatalogType.ValueString() {
+					resp.RequiresReplace = append(resp.RequiresReplace, path.Root("catalog_type"))
+				}
+			}
 		}
 	}
 }
@@ -853,12 +897,74 @@ func waitForCatalogDeleteCompletion(ctx context.Context, client *citrixdaasclien
 			} else if status.GetState() == citrixquickdeploy.CATALOGOVERALLSTATE_DELETING {
 				continue
 			} else {
-				return httpResp, fmt.Errorf("Catalog deletion is no longer in progress for catalog ID: %s, current state: %s", catalogId, status.GetState())
+				return httpResp, fmt.Errorf("%s", catalogDeletionFailureMessage(catalogId, status))
 			}
 		}
 	}
 
 	return nil, fmt.Errorf("Timed out waiting for catalog deletion to complete for catalog ID: %s", catalogId)
+}
+
+// catalogDeletionFailureMessage describes a deletion that stopped before the catalog was gone, with the service's own
+// reason and the TransactionId of the deletion itself.
+func catalogDeletionFailureMessage(catalogId string, status citrixquickdeploy.CatalogStatusOverview) string {
+	message := fmt.Sprintf("Catalog deletion is no longer in progress for catalog ID: %s, current state: %s", catalogId, status.GetState())
+	if subState := status.GetSubState(); subState != "" {
+		message += fmt.Sprintf(" (%s)", subState)
+	}
+	if details := status.GetCatalogErrorDetails(); details != "" {
+		message += "\nDetails: " + details
+	}
+	if statusMessage := status.GetStatusMessage(); statusMessage != "" {
+		message += "\nStatus message: " + statusMessage
+	}
+	if transactionId := status.GetTransactionId(); transactionId != "" {
+		message += "\nDeletion TransactionId: " + transactionId
+	}
+	if status.GetSubState() == citrixquickdeploy.CATALOGOVERALLSUBSTATE_ERROR_INCORRECT_DOMAIN_CREDENTIALS {
+		message += "\nThe domain service account password was rejected. Apply the current service_account_password on its own first, then delete the catalog again."
+	}
+	return message
+}
+
+// getCatalogStatusState returns the catalog's state from the status endpoint, and whether it could be read. Callers
+// report their own error when it can't, so the status read's diagnostics are only logged.
+func getCatalogStatusState(ctx context.Context, client *citrixdaasclient.CitrixDaasClient, catalogId string) (citrixquickdeploy.CatalogOverallState, bool) {
+	var statusDiagnostics diag.Diagnostics
+	catalogStatus, _, err := getCatalogStatus(ctx, client, &statusDiagnostics, catalogId)
+	if err != nil {
+		tflog.Debug(ctx, "Could not read the catalog status", map[string]any{"catalogId": catalogId, "error": err.Error()})
+		return "", false
+	}
+	status, exists := catalogStatus.GetCatalogsStatus()[catalogId]
+	if !exists {
+		return "", false
+	}
+	return status.GetState(), true
+}
+
+// getDeleteCatalogModel builds the delete request body, adding the domain join account when the state holds it.
+// The second return value reports whether it did.
+func getDeleteCatalogModel(ctx context.Context, diagnostics *diag.Diagnostics, state CitrixManagedCatalogResourceModel) (citrixquickdeploy.DeleteCatalogModel, bool) {
+	var deleteModel citrixquickdeploy.DeleteCatalogModel
+	deleteModel.SetDeleteResourceLocationIfUnused(true)
+	deleteModel.SetDeleteVm(true)
+
+	if state.OnPremConnectivity.IsNull() {
+		return deleteModel, false
+	}
+	onPremConnectivity := util.ObjectValueToTypedObject[OnPremConnectivityModel](ctx, diagnostics, state.OnPremConnectivity)
+	if onPremConnectivity.DomainIdentity.IsNull() {
+		return deleteModel, false
+	}
+	domainIdentity := util.ObjectValueToTypedObject[util.MachineDomainIdentityModel](ctx, diagnostics, onPremConnectivity.DomainIdentity)
+	if domainIdentity.ServiceAccount.ValueString() == "" || domainIdentity.ServiceAccountPassword.ValueString() == "" {
+		return deleteModel, false
+	}
+
+	deleteModel.SetServiceAccount(domainIdentity.ServiceAccount.ValueString())
+	deleteModel.SetServiceAccountPassword(domainIdentity.ServiceAccountPassword.ValueString())
+	return deleteModel, true
 }
 
 func getScaleSettingsRequestModel(ctx context.Context, diagnostics *diag.Diagnostics, plan PowerScheduleModel, isMultiSession bool) citrixquickdeploy.CatalogScaleSettingsModel {
@@ -910,6 +1016,49 @@ func isMultiSessionCatalog(plan CitrixManagedCatalogResourceModel, persona *citr
 	}
 
 	return citrixquickdeploy.AddCatalogType(plan.CatalogType.ValueString()) == citrixquickdeploy.ADDCATALOGTYPE_MULTI_SESSION
+}
+
+// personaCatalogType returns the catalog type a persona produces.
+func personaCatalogType(persona *citrixquickdeploy.Persona) citrixquickdeploy.AddCatalogType {
+	if persona.GetSessionSupport() != citrixquickdeploy.SESSIONSUPPORT_SINGLE_SESSION {
+		return citrixquickdeploy.ADDCATALOGTYPE_MULTI_SESSION
+	}
+	if persona.GetAllocationType() == citrixquickdeploy.CATALOGALLOCATIONTYPE_PERMANENT {
+		return citrixquickdeploy.ADDCATALOGTYPE_SINGLE_SESSION_STATIC
+	}
+	return citrixquickdeploy.ADDCATALOGTYPE_SINGLE_SESSION_RANDOM
+}
+
+// personaMismatches lists how a persona differs from the catalog in state, comparing the values Update sends for a
+// persona (getComputerWorkerRequestModel). The disk SKU is compared too: storage_type is Computed with
+// UseStateForUnknown, so a persona with another disk SKU would make Update return a storage type the plan didn't promise.
+// The machine size is compared exactly, because the service rejects any change to it after deployment, even of letter case.
+func personaMismatches(persona *citrixquickdeploy.Persona, state CitrixManagedCatalogResourceModel) []string {
+	var mismatches []string
+	vmSku := persona.GetAzureVmSku()
+	if vmSku.GetSku() != state.MachineSize.ValueString() {
+		mismatches = append(mismatches, fmt.Sprintf("machine size %s, catalog %s", vmSku.GetSku(), state.MachineSize.ValueString()))
+	}
+	if !strings.EqualFold(persona.GetDiskSku(), state.StorageType.ValueString()) {
+		mismatches = append(mismatches, fmt.Sprintf("storage type %s, catalog %s", persona.GetDiskSku(), state.StorageType.ValueString()))
+	}
+	if int64(persona.GetSessionsPerVm()) != state.MaxUsersPerVm.ValueInt64() {
+		mismatches = append(mismatches, fmt.Sprintf("sessions per machine %d, catalog %d", persona.GetSessionsPerVm(), state.MaxUsersPerVm.ValueInt64()))
+	}
+	return mismatches
+}
+
+// personaRequiresReplace: the client exposes no persona, so a persona configured where state has none (after an import)
+// is checked against the catalog in ModifyPlan instead. A persona not known until apply is replaced, because ModifyPlan
+// can't check it at plan time.
+func personaRequiresReplace(stateValue, planValue types.String) bool {
+	return stateValue.ValueString() != "" || planValue.IsUnknown()
+}
+
+// catalogTypeRequiresReplace: when a persona supplies the catalog type, ModifyPlan checks it against the catalog. A catalog
+// type not known until apply is replaced, because ModifyPlan can't check it at plan time.
+func catalogTypeRequiresReplace(configValue, planPersona types.String) bool {
+	return configValue.IsUnknown() || configValue.ValueString() != "" || planPersona.ValueString() == ""
 }
 
 func getComputerWorkerRequestModel(plan CitrixManagedCatalogResourceModel, persona *citrixquickdeploy.Persona) citrixquickdeploy.CatalogComputeWorkerModel {
