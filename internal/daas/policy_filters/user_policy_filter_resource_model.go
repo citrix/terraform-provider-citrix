@@ -4,12 +4,16 @@ package policy_filters
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/citrix/citrix-daas-rest-go/citrixorchestration"
+	citrixdaasclient "github.com/citrix/citrix-daas-rest-go/client"
 	"github.com/citrix/terraform-provider-citrix/internal/util"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -22,6 +26,7 @@ type UserFilterModel struct {
 	PolicyId types.String `tfsdk:"policy_id"`
 	Allowed  types.Bool   `tfsdk:"allowed"`
 	Enabled  types.Bool   `tfsdk:"enabled"`
+	User     types.String `tfsdk:"user"`
 	UserSid  types.String `tfsdk:"sid"`
 }
 
@@ -54,9 +59,22 @@ func (UserFilterModel) GetSchema() schema.Schema {
 				Description: "Indicate the filtered policy is allowed or denied if the filter condition is met.",
 				Required:    true,
 			},
+			"user": schema.StringAttribute{
+				Description: "SAM name (`DOMAIN\\name`) or UPN (`name@domain.com`) of the user or user group to be filtered. " +
+					"It is resolved to `sid` during planning. Exactly one of `user` or `sid` must be specified.",
+				Optional: true,
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(regexp.MustCompile(util.SamAndUpnRegex), "must be in `DOMAIN\\name` or `name@domain.com` format"),
+				},
+			},
 			"sid": schema.StringAttribute{
-				Description: "SID of the user or user group to be filtered.",
-				Required:    true,
+				Description: "SID or Entra ID OID (`OID:/azuread/{object id}`) of the user or user group to be filtered. " +
+					"Computed from `user` when `user` is specified. Exactly one of `user` or `sid` must be specified.",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.String{
+					stringvalidator.ExactlyOneOf(path.MatchRoot("user")),
+				},
 			},
 		},
 	}
@@ -68,7 +86,8 @@ func (UserFilterModel) GetAttributes() map[string]schema.Attribute {
 
 func (UserFilterModel) GetAttributesNamesToMask() map[string]bool {
 	return map[string]bool{
-		"sid": true,
+		"user": true,
+		"sid":  true,
 	}
 }
 
@@ -98,4 +117,67 @@ func (r UserFilterModel) RefreshPropertyValues(ctx context.Context, diags *diag.
 	r.UserSid = types.StringValue(filter.GetFilterData())
 
 	return r
+}
+
+// resolveUserSid fills in sid from user when sid is not yet known, e.g. when user was unknown during planning.
+func (filter UserFilterModel) resolveUserSid(ctx context.Context, client *citrixdaasclient.CitrixDaasClient, diagnostics *diag.Diagnostics) (UserFilterModel, error) {
+	if filter.UserSid.ValueString() != "" || filter.User.ValueString() == "" {
+		return filter, nil
+	}
+
+	userSid, err := lookupUserFilterSid(ctx, client, diagnostics, filter.User.ValueString())
+	if err != nil {
+		return filter, err
+	}
+
+	filter.UserSid = types.StringValue(userSid)
+	return filter, nil
+}
+
+func lookupUserFilterSid(ctx context.Context, client *citrixdaasclient.CitrixDaasClient, diagnostics *diag.Diagnostics, user string) (string, error) {
+	errorMessage := fmt.Sprintf("Error resolving user %s for User Policy Filter", user)
+	identityUsers, httpResp, err := util.GetUsersUsingIdentity(ctx, client, diagnostics, []string{user}, errorMessage)
+	if err != nil {
+		return "", err
+	}
+
+	userSid, err := findUserFilterSid(user, identityUsers)
+	if err != nil {
+		diagnostics.AddError(
+			errorMessage,
+			"TransactionId: "+citrixdaasclient.GetTransactionIdFromHttpResponse(httpResp)+
+				"\nError message: "+err.Error(),
+		)
+		return "", err
+	}
+
+	return userSid, nil
+}
+
+// findUserFilterSid returns the identifier the User filter stores for user: its AD SID, or its Entra ID OID when it has no SID.
+func findUserFilterSid(user string, identityUsers []citrixorchestration.IdentityUserResponseModel) (string, error) {
+	userOid := ""
+	found := false
+	for _, identityUser := range identityUsers {
+		if !strings.EqualFold(user, identityUser.GetSamName()) && !strings.EqualFold(user, identityUser.GetPrincipalName()) {
+			continue
+		}
+
+		found = true
+		if userSid := identityUser.GetSid(); userSid != "" {
+			return userSid, nil
+		}
+		if userOid == "" {
+			userOid = identityUser.GetOid()
+		}
+	}
+
+	if !found {
+		return "", fmt.Errorf("user %s could not be found", user)
+	}
+	if userOid == "" {
+		return "", fmt.Errorf("user %s has neither a SID nor an Entra ID OID", user)
+	}
+
+	return userOid, nil
 }

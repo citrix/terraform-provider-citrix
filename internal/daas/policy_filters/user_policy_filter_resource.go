@@ -62,6 +62,11 @@ func (r *userFilterResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
+	plan, err := plan.resolveUserSid(ctx, r.client, &resp.Diagnostics)
+	if err != nil {
+		return
+	}
+
 	policyFilter, err := createPolicyFilter(ctx, r.client, &resp.Diagnostics, plan)
 	if err != nil {
 		return
@@ -124,7 +129,12 @@ func (r *userFilterResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	err := updatePolicyFilter(ctx, r.client, &resp.Diagnostics, plan)
+	plan, err := plan.resolveUserSid(ctx, r.client, &resp.Diagnostics)
+	if err != nil {
+		return
+	}
+
+	err = updatePolicyFilter(ctx, r.client, &resp.Diagnostics, plan)
 	if err != nil {
 		return
 	}
@@ -185,4 +195,26 @@ func (r *userFilterResource) ModifyPlan(ctx context.Context, req resource.Modify
 		resp.Diagnostics.AddError(util.ProviderInitializationErrorMsg, util.MissingProviderClientIdAndSecretErrorMsg)
 		return
 	}
+
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan UserFilterModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Resolve on every plan so that a filter changed outside of Terraform shows up as a sid diff
+	if plan.User.ValueString() == "" {
+		return
+	}
+
+	userSid, err := lookupUserFilterSid(ctx, r.client, &resp.Diagnostics, plan.User.ValueString())
+	if err != nil {
+		return
+	}
+
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sid"), userSid)...)
 }

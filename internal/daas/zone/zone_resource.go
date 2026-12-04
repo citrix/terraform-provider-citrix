@@ -140,6 +140,7 @@ func (r *zoneResource) Create(ctx context.Context, req resource.CreateRequest, r
 	body.SetDescription(plan.Description.ValueString())
 	metadata := util.GetMetadataRequestModel(ctx, &resp.Diagnostics, util.ObjectListToTypedArray[util.NameValueStringPairModel](ctx, &resp.Diagnostics, plan.Metadata))
 	body.SetMetadata(metadata)
+	applyZoneScopes(ctx, r.client, &resp.Diagnostics, plan.Scopes, body.SetScopes)
 
 	createZoneRequest := r.client.ApiClient.ZonesAPIsDAAS.ZonesCreateZone(ctx)
 	createZoneRequest = createZoneRequest.CreateZoneRequestModel(body)
@@ -236,6 +237,7 @@ func (r *zoneResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	editZoneRequestBody.SetDescription(plan.Description.ValueString())
 	metadata := util.GetUpdatedMetadataRequestModel(ctx, &resp.Diagnostics, util.ObjectListToTypedArray[util.NameValueStringPairModel](ctx, &resp.Diagnostics, state.Metadata), util.ObjectListToTypedArray[util.NameValueStringPairModel](ctx, &resp.Diagnostics, plan.Metadata))
 	editZoneRequestBody.SetMetadata(metadata)
+	applyZoneScopes(ctx, r.client, &resp.Diagnostics, plan.Scopes, editZoneRequestBody.SetScopes)
 
 	// Update zone
 	editZoneRequest := r.client.ApiClient.ZonesAPIsDAAS.ZonesEditZone(ctx, state.Id.ValueString())
@@ -324,6 +326,10 @@ func (r *zoneResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		if resp.Diagnostics.HasError() {
 			return
 		}
+
+		if !plan.Scopes.IsNull() && !checkZoneScopesSupport(r.client, &resp.Diagnostics, "Error managing Zone") {
+			return
+		}
 	}
 
 	if req.Plan.Raw.IsNull() && !r.client.AuthConfig.OnPremises {
@@ -389,6 +395,7 @@ func (r ZoneResourceModel) updateZoneAfterCreate(ctx context.Context, client *ci
 	// Merge metadata from plan and remote
 	metadata := util.MergeMetadata(remoteMetadata, planMetadata)
 	editZoneRequestBody.SetMetadata(metadata)
+	applyZoneScopes(ctx, client, diagnostics, r.Scopes, editZoneRequestBody.SetScopes)
 
 	// Update zone
 	editZoneRequest := client.ApiClient.ZonesAPIsDAAS.ZonesEditZone(ctx, zone.GetId())

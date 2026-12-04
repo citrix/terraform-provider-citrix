@@ -68,9 +68,9 @@ If running the StoreFront provider on a machine other than the machine where Sto
   - `SF_COMPUTER_NAME`: 
       - The name of the remote computer where the StoreFront server is running.
   - `SF_AD_ADMIN_USERNAME`: 
-      - The Active Directory Admin username to connect to the remote PowerShell of the StoreFront Server machine.
+      - The Active Directory Admin username to connect to the remote PowerShell of the StoreFront Server machine. Must be set together with `SF_AD_ADMIN_PASSWORD`.
   - `SF_AD_ADMIN_PASSWORD`: 
-      - The Active Directory Admin password to connect to the remote PowerShell of the StoreFront server machine.
+      - The Active Directory Admin password to connect to the remote PowerShell of the StoreFront server machine. Must be set together with `SF_AD_ADMIN_USERNAME`.
   - `SF_DISABLE_SSL_VERIFICATION`: 
       - An optional toggle that allows you to disable SSL verification when connecting to the target StoreFront server using Terraform. This can be useful in development or testing environments where SSL certificates may not be properly configured or trusted. However, it is recommended to keep SSL verification enabled in production environments to ensure secure communication.
 
@@ -81,6 +81,15 @@ provider "citrix" {
     ad_admin_username ="{Active Directory Admin Username}"
     ad_admin_password ="{Active Directory Admin Password}"
     disable_ssl_verification = false
+  }
+}
+~~~~
+
+To connect to the remote StoreFront server using the current Windows credentials (Kerberos or NTLM), omit both the username and password
+~~~~
+provider "citrix" {
+  storefront_remote_host = {
+    computer_name = "{StoreFront server computer name}"
   }
 }
 ~~~~

@@ -20,6 +20,13 @@ resource "citrix_user_policy_filter" "example_user_policy_filter" {
     policy_id   = citrix_policy.example_policy.id
     enabled     = true
     allowed     = true
+    user        = "{DOMAIN\\name or UPN of the user or user group to be filtered}"
+}
+
+resource "citrix_user_policy_filter" "example_user_policy_filter_by_sid" {
+    policy_id   = citrix_policy.example_policy.id
+    enabled     = true
+    allowed     = true
     sid         = "{SID of the user or user group to be filtered}"
 }
 ```
@@ -32,7 +39,11 @@ resource "citrix_user_policy_filter" "example_user_policy_filter" {
 - `allowed` (Boolean) Indicate the filtered policy is allowed or denied if the filter condition is met.
 - `enabled` (Boolean) Indicate whether the filter is being enabled.
 - `policy_id` (String) Id of the policy to which the filter belongs.
-- `sid` (String) SID of the user or user group to be filtered.
+
+### Optional
+
+- `sid` (String) SID or Entra ID OID (`OID:/azuread/{object id}`) of the user or user group to be filtered. Computed from `user` when `user` is specified. Exactly one of `user` or `sid` must be specified.
+- `user` (String) SAM name (`DOMAIN\name`) or UPN (`name@domain.com`) of the user or user group to be filtered. It is resolved to `sid` during planning. Exactly one of `user` or `sid` must be specified.
 
 ### Read-Only
 

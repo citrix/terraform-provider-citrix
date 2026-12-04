@@ -176,7 +176,7 @@ Required:
 
 Optional:
 
-- `domain_identity` (Attributes) The domain identity for creating machines in the domain-joined Flex Azure catalog. Only required when the machines in catalog are domain-joined (see [below for nested schema](#nestedatt--on_prem_connectivity--domain_identity))
+- `domain_identity` (Attributes) The domain identity for creating machines in the domain-joined Flex Azure catalog. Only required when the machines in catalog are domain-joined. The service account and password stored in the Terraform state are also used to delete the catalog, so apply any changes before destroying or replacing the catalog. (see [below for nested schema](#nestedatt--on_prem_connectivity--domain_identity))
 
 <a id="nestedatt--on_prem_connectivity--domain_identity"></a>
 ### Nested Schema for `on_prem_connectivity.domain_identity`

@@ -23,7 +23,7 @@ type PolicyFiltersModel struct {
 	DeliveryGroupFilters     types.Set    `tfsdk:"delivery_group_filters"`      // Set[DeliveryGroupFilterModel]
 	DeliveryGroupTypeFilters types.Set    `tfsdk:"delivery_group_type_filters"` // Set[DeliveryGroupTypeFilterModel]
 	OuFilters                types.Set    `tfsdk:"ou_filters"`                  // Set[OuFilterModel]
-	UserFilters              types.Set    `tfsdk:"user_filters"`                // Set[UserFilterModel]
+	UserFilters              types.Set    `tfsdk:"user_filters"`                // Set[UserFilterDataSourceModel]
 	TagFilters               types.Set    `tfsdk:"tag_filters"`                 // Set[TagFilterModel]
 }
 
@@ -78,7 +78,7 @@ func (PolicyFiltersModel) GetDataSourceSchema() schema.Schema {
 			"user_filters": schema.SetNestedAttribute{
 				Description:  "Set of User policy filters.",
 				Computed:     true,
-				NestedObject: UserFilterModel{}.GetDataSourceNestedAttributeObjectSchema(),
+				NestedObject: UserFilterDataSourceModel{}.GetDataSourceNestedAttributeObjectSchema(),
 			},
 			"tag_filters": schema.SetNestedAttribute{
 				Description:  "Set of Tag policy filters.",
@@ -109,7 +109,7 @@ func (d PolicyFiltersModel) RefreshPropertyValues(ctx context.Context, diags *di
 	return d
 }
 
-func ParsePolicyFilters(ctx context.Context, diags *diag.Diagnostics, policy citrixorchestration.PolicyResponse) ([]AccessControlFilterModel, []BranchRepeaterFilterModel, []ClientIPFilterModel, []ClientNameFilterModel, []ClientPlatformFilterModel, []DeliveryGroupFilterModel, []DeliveryGroupTypeFilterModel, []TagFilterModel, []OuFilterModel, []UserFilterModel) {
+func ParsePolicyFilters(ctx context.Context, diags *diag.Diagnostics, policy citrixorchestration.PolicyResponse) ([]AccessControlFilterModel, []BranchRepeaterFilterModel, []ClientIPFilterModel, []ClientNameFilterModel, []ClientPlatformFilterModel, []DeliveryGroupFilterModel, []DeliveryGroupTypeFilterModel, []TagFilterModel, []OuFilterModel, []UserFilterDataSourceModel) {
 	var accessControlFilters []AccessControlFilterModel
 	var branchRepeaterFilters []BranchRepeaterFilterModel
 	var clientIpFilters []ClientIPFilterModel
@@ -119,7 +119,7 @@ func ParsePolicyFilters(ctx context.Context, diags *diag.Diagnostics, policy cit
 	var desktopKindFilters []DeliveryGroupTypeFilterModel
 	var desktopTagFilters []TagFilterModel
 	var ouFilters []OuFilterModel
-	var userFilters []UserFilterModel
+	var userFilters []UserFilterDataSourceModel
 	if policy.GetFilters() != nil && len(policy.GetFilters()) != 0 {
 		for _, filter := range policy.GetFilters() {
 			var uuidFilterData util.PolicyFilterUuidDataClientModel
@@ -193,7 +193,7 @@ func ParsePolicyFilters(ctx context.Context, diags *diag.Diagnostics, policy cit
 					Ou:       types.StringValue(filter.GetFilterData()),
 				})
 			case "User":
-				userFilters = append(userFilters, UserFilterModel{
+				userFilters = append(userFilters, UserFilterDataSourceModel{
 					PolicyId: types.StringValue(filter.GetPolicyGuid()),
 					Allowed:  types.BoolValue(filter.GetIsAllowed()),
 					Enabled:  types.BoolValue(filter.GetIsEnabled()),

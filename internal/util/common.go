@@ -310,6 +310,11 @@ const ScopableTagsOnPremOrchestrationApiVersion int32 = 131
 const ScopableTagsProductMajorVersion = 7
 const ScopableTagsProductMinorVersion = 49
 
+// Scopable zones, carried by CVAD 2511 on-premises. Cloud gained them in Orchestration 127 and is not version checked.
+const ScopableZonesOnPremOrchestrationApiVersion int32 = 127
+const ScopableZonesProductMajorVersion = 7
+const ScopableZonesProductMinorVersion = 46
+
 // Names of the features reported by the site, for use with CitrixDaasClient.IsFeatureEnabled.
 const FeatureScopableTags = "ScopableTags"
 
@@ -536,6 +541,41 @@ func GetIdsForScopeObjects[objType any](slice []objType) []string {
 		}
 	}
 	return filteredIds
+}
+
+// RefreshConfiguredScopes maps an object's remote scopes into state, discarding built-in
+// scopes the service assigns automatically so that they do not surface as drift. Scopes the
+// configuration listed explicitly are always kept, even if they are built-in.
+func RefreshConfiguredScopes(ctx context.Context, diagnostics *diag.Diagnostics, remoteScopes []citrixorchestration.ScopeResponseModel, configuredScopes types.Set) types.Set {
+	configuredScopeIds := map[string]bool{}
+	for _, scopeId := range StringSetToStringArray(ctx, diagnostics, configuredScopes) {
+		configuredScopeIds[strings.ToLower(scopeId)] = true
+	}
+
+	keptScopeIds := FilterServiceAssignedScopes(remoteScopes, configuredScopeIds)
+	if len(keptScopeIds) == 0 {
+		return types.SetNull(types.StringType)
+	}
+
+	return StringArrayToStringSet(ctx, diagnostics, keptScopeIds)
+}
+
+// FilterServiceAssignedScopes drops the built-in scopes the configuration did not ask for,
+// preserving the order of the remaining ones.
+func FilterServiceAssignedScopes(scopes []citrixorchestration.ScopeResponseModel, configuredScopeIds map[string]bool) []string {
+	keptScopeIds := []string{}
+	for _, scope := range scopes {
+		scopeId := scope.GetId()
+		if scopeId == "" {
+			continue
+		}
+
+		if configuredScopeIds[strings.ToLower(scopeId)] || !scope.GetIsBuiltIn() {
+			keptScopeIds = append(keptScopeIds, scopeId)
+		}
+	}
+
+	return keptScopeIds
 }
 
 // <summary>

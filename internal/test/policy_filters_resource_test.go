@@ -5,9 +5,13 @@ package test
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 func TestDeliveryGroupPolicyFilterResourcePreCheck(t *testing.T) {
@@ -16,6 +20,10 @@ func TestDeliveryGroupPolicyFilterResourcePreCheck(t *testing.T) {
 
 func TestTagPolicyFilterResourcePreCheck(t *testing.T) {
 	checkTestEnvironmentVariables(t, tagPolicyFilterResourceTestVariables)
+}
+
+func TestUserPolicyFilterResourceWithUserPreCheck(t *testing.T) {
+	checkTestEnvironmentVariables(t, userPolicyFilterResourceWithUserTestVariables)
 }
 
 func TestAccessControlPolicyFilterResource(t *testing.T) {
@@ -1160,6 +1168,97 @@ func TestUserPolicyFilterResource(t *testing.T) {
 	})
 }
 
+func TestUserPolicyFilterResourceWithUser(t *testing.T) {
+	user := os.Getenv("TEST_USER_POLICY_FILTER_RESOURCE_USER")
+	userSid := os.Getenv("TEST_USER_POLICY_FILTER_RESOURCE_USER_SID")
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		PreCheck: func() {
+			TestProviderPreCheck(t)
+			TestPolicySetV2ResourcePreCheck(t)
+			TestPolicyResourcePreCheck(t)
+			TestUserPolicyFilterResourceWithUserPreCheck(t)
+		},
+		Steps: []resource.TestStep{
+			// Create with user resolves the SID
+			{
+				Config: composeTestResourceTf(
+					BuildPolicySetV2Resource(t),
+					BuildEnabledPolicyResource(t, testPolicy1Resource),
+					BuildUserPolicyFilterResourceWithUser(t, true, true, user),
+				),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "enabled", "true"),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "allowed", "true"),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "user", user),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "sid", userSid),
+				),
+			},
+			// Import only knows the SID
+			{
+				ResourceName:            "citrix_user_policy_filter.test_filter",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"user"},
+			},
+			// Update other attributes in place while keeping user
+			{
+				Config: composeTestResourceTf(
+					BuildPolicySetV2Resource(t),
+					BuildEnabledPolicyResource(t, testPolicy1Resource),
+					BuildUserPolicyFilterResourceWithUser(t, false, false, user),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("citrix_user_policy_filter.test_filter", plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue("citrix_user_policy_filter.test_filter", tfjsonpath.New("sid"), knownvalue.StringExact(userSid)),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "enabled", "false"),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "allowed", "false"),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "user", user),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "sid", userSid),
+				),
+			},
+			// Switching from user to the equivalent sid is an in place update
+			{
+				Config: composeTestResourceTf(
+					BuildPolicySetV2Resource(t),
+					BuildEnabledPolicyResource(t, testPolicy1Resource),
+					BuildUserPolicyFilterResourceUpdated(t, false, false, userSid),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("citrix_user_policy_filter.test_filter", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("citrix_user_policy_filter.test_filter", "user"),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "sid", userSid),
+				),
+			},
+			// Switching back from sid to user is an in place update
+			{
+				Config: composeTestResourceTf(
+					BuildPolicySetV2Resource(t),
+					BuildEnabledPolicyResource(t, testPolicy1Resource),
+					BuildUserPolicyFilterResourceWithUser(t, false, false, user),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("citrix_user_policy_filter.test_filter", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "user", user),
+					resource.TestCheckResourceAttr("citrix_user_policy_filter.test_filter", "sid", userSid),
+				),
+			},
+		},
+	})
+}
+
 func BuildAccessControlPolicyFilterResource(t *testing.T, enabled bool, allowed bool) string {
 	return fmt.Sprintf(testAccessControlPolicyFilterResource, enabled, allowed)
 }
@@ -1224,6 +1323,10 @@ func BuildUserPolicyFilterResourceUpdated(t *testing.T, enabled bool, allowed bo
 	return fmt.Sprintf(testUserPolicyFilterResource, enabled, allowed, userSid)
 }
 
+func BuildUserPolicyFilterResourceWithUser(t *testing.T, enabled bool, allowed bool, user string) string {
+	return fmt.Sprintf(testUserPolicyFilterResourceWithUser, enabled, allowed, strings.ReplaceAll(user, `\`, `\\`))
+}
+
 var (
 	deliveryGroupPolicyFilterResourceTestVariables = []string{
 		"TEST_DELIVERY_GROUP_POLICY_FILTER_RESOURCE_DELIVERY_GROUP_ID",
@@ -1233,6 +1336,11 @@ var (
 	tagPolicyFilterResourceTestVariables = []string{
 		"TEST_TAG_POLICY_FILTER_RESOURCE_TAG_ID",
 		"TEST_TAG_POLICY_FILTER_RESOURCE_TAG_ID_UPDATED",
+	}
+
+	userPolicyFilterResourceWithUserTestVariables = []string{
+		"TEST_USER_POLICY_FILTER_RESOURCE_USER",
+		"TEST_USER_POLICY_FILTER_RESOURCE_USER_SID",
 	}
 
 	testAccessControlPolicyFilterResource = `
@@ -1333,6 +1441,15 @@ resource "citrix_user_policy_filter" "test_filter" {
     enabled     = %t
     allowed     = %t
     sid 		= "%s"
+}
+`
+
+	testUserPolicyFilterResourceWithUser = `
+resource "citrix_user_policy_filter" "test_filter" {
+    policy_id   = citrix_policy.test_policy1.id
+    enabled     = %t
+    allowed     = %t
+    user 		= "%s"
 }
 `
 )
